@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Trakt to Sonarr / Radarr
 // @namespace    iamkroot
-// @version      2026-11-21
+// @version      2026-11-26
 // @description  Adds "Add to Sonarr" / "Add to Radarr" buttons to Trakt pages (detail and list/grid views) and hides favorites/comments buttons
 // @author       iamkroot
 // @match        https://trakt.tv/*
@@ -244,6 +244,86 @@
             }
             .trakt-arr-spinning {
                 animation: trakt-arr-spin 1s linear infinite;
+            }
+            /* Quality Profile Selection Modal */
+            .trakt-arr-modal-overlay {
+                position: fixed;
+                inset: 0;
+                z-index: 999999;
+                background: rgba(0, 0, 0, 0.72);
+                display: flex;
+                align-items: center;
+                justify-content: center;
+                padding: 16px;
+            }
+            .trakt-arr-modal {
+                background: #1d1d1d;
+                color: #f3f4f6;
+                border: 1px solid #333333;
+                border-radius: 10px;
+                padding: 20px;
+                width: 360px;
+                max-width: 100%;
+                box-shadow: 0 20px 50px rgba(0, 0, 0, 0.65);
+                font-family: inherit;
+            }
+            .trakt-arr-modal-title {
+                margin: 0 0 6px 0;
+                font-size: 16px;
+                font-weight: 600;
+                color: #ffffff;
+            }
+            .trakt-arr-modal-subtitle {
+                margin: 0 0 14px 0;
+                font-size: 12px;
+                color: #9ca3af;
+            }
+            .trakt-arr-modal-list {
+                display: flex;
+                flex-direction: column;
+                gap: 8px;
+                max-height: 55vh;
+                overflow-y: auto;
+                margin-bottom: 14px;
+            }
+            .trakt-arr-modal-option {
+                display: flex;
+                align-items: center;
+                justify-content: space-between;
+                width: 100%;
+                padding: 10px 12px;
+                background: #2a2a2a;
+                color: #f3f4f6;
+                border: 1px solid #3f3f46;
+                border-radius: 6px;
+                font-size: 14px;
+                font-family: inherit;
+                text-align: left;
+                cursor: pointer;
+                transition: background-color 0.15s ease, border-color 0.15s ease;
+            }
+            .trakt-arr-modal-option:hover {
+                background: #333338;
+                border-color: #6b7280;
+            }
+            .trakt-arr-modal-option.selected {
+                border-color: #38bdf8;
+                background: #172a3a;
+            }
+            .trakt-arr-modal-cancel {
+                width: 100%;
+                padding: 8px 12px;
+                background: transparent;
+                color: #9ca3af;
+                border: 1px solid #3f3f46;
+                border-radius: 6px;
+                font-size: 13px;
+                font-family: inherit;
+                cursor: pointer;
+            }
+            .trakt-arr-modal-cancel:hover {
+                background: #2a2a2a;
+                color: #ffffff;
             }
         `;
         document.head.appendChild(style);
@@ -566,26 +646,132 @@
         return results[0];
     }
 
-    async function addSonarr(cfg, seriesData) {
+    // --- Quality Profile Selection ---
+    function showProfileModal(type, qualityProfiles, currentId) {
+        const serviceName = type === 'sonarr' ? 'Sonarr' : 'Radarr';
+        return new Promise((resolve) => {
+            const overlay = document.createElement('div');
+            overlay.className = 'trakt-arr-modal-overlay';
+
+            const modal = document.createElement('div');
+            modal.className = 'trakt-arr-modal';
+
+            const title = document.createElement('h3');
+            title.className = 'trakt-arr-modal-title';
+            title.textContent = `Select ${serviceName} Quality Profile`;
+
+            const subtitle = document.createElement('p');
+            subtitle.className = 'trakt-arr-modal-subtitle';
+            subtitle.textContent = 'Saved as default for future additions (changeable in Tampermonkey menu).';
+
+            const list = document.createElement('div');
+            list.className = 'trakt-arr-modal-list';
+
+            const cleanup = (result) => {
+                document.removeEventListener('keydown', onKeyDown);
+                overlay.remove();
+                resolve(result);
+            };
+
+            const onKeyDown = (e) => {
+                if (e.key === 'Escape') cleanup(null);
+            };
+            document.addEventListener('keydown', onKeyDown);
+
+            for (const profile of qualityProfiles) {
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = 'trakt-arr-modal-option';
+                const isSelected = currentId !== null && String(profile.id) === String(currentId);
+                if (isSelected) btn.classList.add('selected');
+
+                const nameSpan = document.createElement('span');
+                nameSpan.textContent = profile.name;
+                btn.appendChild(nameSpan);
+
+                if (isSelected) {
+                    const tag = document.createElement('span');
+                    tag.textContent = 'Current';
+                    tag.style.fontSize = '11px';
+                    tag.style.opacity = '0.8';
+                    btn.appendChild(tag);
+                }
+
+                btn.onclick = () => cleanup(profile.id);
+                list.appendChild(btn);
+            }
+
+            const cancelBtn = document.createElement('button');
+            cancelBtn.type = 'button';
+            cancelBtn.className = 'trakt-arr-modal-cancel';
+            cancelBtn.textContent = 'Cancel';
+            cancelBtn.onclick = () => cleanup(null);
+
+            overlay.onclick = (e) => {
+                if (e.target === overlay) cleanup(null);
+            };
+
+            modal.appendChild(title);
+            modal.appendChild(subtitle);
+            modal.appendChild(list);
+            modal.appendChild(cancelBtn);
+            overlay.appendChild(modal);
+            document.body.appendChild(overlay);
+        });
+    }
+
+    async function selectQualityProfile(type, qualityProfiles, forcePrompt = false) {
+        const storageKey = `${type}_quality_profile_id`;
+        const savedId = await getVal(storageKey, null);
+
+        if (!forcePrompt && savedId !== null && savedId !== '') {
+            const match = qualityProfiles.find(p => String(p.id) === String(savedId));
+            if (match) return match.id;
+        }
+
+        if (!forcePrompt && qualityProfiles.length === 1) {
+            await setVal(storageKey, qualityProfiles[0].id);
+            return qualityProfiles[0].id;
+        }
+
+        const chosenId = await showProfileModal(type, qualityProfiles, savedId);
+        if (chosenId !== null) {
+            await setVal(storageKey, chosenId);
+        }
+        return chosenId;
+    }
+
+    async function fetchAddTargets(type, cfg) {
+        const name = type === 'sonarr' ? 'Sonarr' : 'Radarr';
         const [rootFolders, qualityProfiles] = await Promise.all([
             httpRequest({ method: 'GET', url: `${cfg.url}/api/v3/rootfolder`, headers: { 'X-Api-Key': cfg.apiKey, 'Accept': 'application/json' } }),
             httpRequest({ method: 'GET', url: `${cfg.url}/api/v3/qualityprofile`, headers: { 'X-Api-Key': cfg.apiKey, 'Accept': 'application/json' } })
         ]);
 
         const rootFolderPath = Array.isArray(rootFolders) && rootFolders.length > 0 ? rootFolders[0].path : null;
-        const qualityProfileId = Array.isArray(qualityProfiles) && qualityProfiles.length > 0 ? qualityProfiles[0].id : null;
+        if (!rootFolderPath) throw new Error(`No root folder found in ${name}. Please add a root folder in ${name} settings.`);
+        if (!Array.isArray(qualityProfiles) || qualityProfiles.length === 0) {
+            throw new Error(`No quality profile found in ${name}.`);
+        }
 
-        if (!rootFolderPath) throw new Error('No root folder found in Sonarr. Please add a root folder in Sonarr settings.');
-        if (!qualityProfileId) throw new Error('No quality profile found in Sonarr.');
+        const qualityProfileId = await selectQualityProfile(type, qualityProfiles);
+        if (qualityProfileId === null) return null;
+
+        return { rootFolderPath, qualityProfileId };
+    }
+
+    async function addSonarr(cfg, seriesData) {
+        const targets = await fetchAddTargets('sonarr', cfg);
+        if (!targets) return { __cancelled: true };
 
         const payload = {
             ...seriesData,
-            qualityProfileId,
-            rootFolderPath,
+            qualityProfileId: targets.qualityProfileId,
+            rootFolderPath: targets.rootFolderPath,
             monitored: true,
             seasonFolder: true,
             addOptions: {
-                searchForMissingEpisodes: true
+                searchForMissingEpisodes: false
             }
         };
 
@@ -647,24 +833,16 @@
     }
 
     async function addRadarr(cfg, movieData) {
-        const [rootFolders, qualityProfiles] = await Promise.all([
-            httpRequest({ method: 'GET', url: `${cfg.url}/api/v3/rootfolder`, headers: { 'X-Api-Key': cfg.apiKey, 'Accept': 'application/json' } }),
-            httpRequest({ method: 'GET', url: `${cfg.url}/api/v3/qualityprofile`, headers: { 'X-Api-Key': cfg.apiKey, 'Accept': 'application/json' } })
-        ]);
-
-        const rootFolderPath = Array.isArray(rootFolders) && rootFolders.length > 0 ? rootFolders[0].path : null;
-        const qualityProfileId = Array.isArray(qualityProfiles) && qualityProfiles.length > 0 ? qualityProfiles[0].id : null;
-
-        if (!rootFolderPath) throw new Error('No root folder found in Radarr. Please add a root folder in Radarr settings.');
-        if (!qualityProfileId) throw new Error('No quality profile found in Radarr.');
+        const targets = await fetchAddTargets('radarr', cfg);
+        if (!targets) return { __cancelled: true };
 
         const payload = {
             ...movieData,
-            qualityProfileId,
-            rootFolderPath,
+            qualityProfileId: targets.qualityProfileId,
+            rootFolderPath: targets.rootFolderPath,
             monitored: true,
             addOptions: {
-                searchForMovie: true
+                searchForMovie: false
             }
         };
 
@@ -825,6 +1003,14 @@
 
                 detailSpan.textContent = 'Sending to ' + serviceName + '...';
                 const addResult = isSonarr ? await addSonarr(cfg, lookedUpItem) : await addRadarr(cfg, lookedUpItem);
+
+                if (addResult?.__cancelled) {
+                    btn.disabled = false;
+                    iconSpan.innerHTML = origIcon;
+                    titleSpan.textContent = `Add to ${serviceName}`;
+                    detailSpan.textContent = '';
+                    return;
+                }
 
                 markItemInLibrary(media.type, currentMedia);
                 btn.classList.add('in-library');
@@ -1014,6 +1200,13 @@
                         ? await addSonarr(cfg, lookupResult)
                         : await addRadarr(cfg, lookupResult);
 
+                    if (addResult?.__cancelled) {
+                        btn.disabled = false;
+                        btn.innerHTML = isSonarr ? ICONS.sonarr : ICONS.radarr;
+                        btn.title = `Add to ${serviceName}`;
+                        return;
+                    }
+
                     const finalSlug = addResult?.titleSlug || actualSlug;
                     btn.dataset.actualSlug = finalSlug;
 
@@ -1101,6 +1294,26 @@
     }
 
     // --- Tampermonkey Menu Commands ---
+    async function promptQualityProfileCommand(type) {
+        const name = type === 'sonarr' ? 'Sonarr' : 'Radarr';
+        try {
+            const cfg = await getServiceConfig(type);
+            if (!cfg) return;
+            const profiles = await httpRequest({
+                method: 'GET',
+                url: `${cfg.url}/api/v3/qualityprofile`,
+                headers: { 'X-Api-Key': cfg.apiKey, 'Accept': 'application/json' }
+            });
+            if (!Array.isArray(profiles) || profiles.length === 0) {
+                alert(`No quality profiles found in ${name}.`);
+                return;
+            }
+            await selectQualityProfile(type, profiles, true);
+        } catch (err) {
+            alert(`Failed to load ${name} quality profiles:\n${err.message}`);
+        }
+    }
+
     if (typeof GM_registerMenuCommand !== 'undefined') {
         GM_registerMenuCommand('Configure Sonarr Settings', async () => {
             const curUrl = await getVal('sonarr_url', 'http://localhost:8989');
@@ -1113,6 +1326,8 @@
             location.reload();
         });
 
+        GM_registerMenuCommand('Select Sonarr Quality Profile', () => promptQualityProfileCommand('sonarr'));
+
         GM_registerMenuCommand('Configure Radarr Settings', async () => {
             const curUrl = await getVal('radarr_url', 'http://localhost:7878');
             const curKey = await getVal('radarr_api_key', '');
@@ -1123,5 +1338,7 @@
             libraryCache.radarr = null; // Invalidate cache
             location.reload();
         });
+
+        GM_registerMenuCommand('Select Radarr Quality Profile', () => promptQualityProfileCommand('radarr'));
     }
 })();
